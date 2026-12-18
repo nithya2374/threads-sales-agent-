@@ -155,12 +155,6 @@ class SheetsClient:
     ) -> None:
         if status not in ALLOWED_QUEUE_STATUS:
             raise ValueError(f"Unsupported Content_Queue status: {status}")
-        values = [[
-            sanitize_cell(status),
-            sanitize_cell(root_id),
-            sanitize_cell(reply4_id),
-            sanitize_cell(last_error),
-        ]]
         self._values().update(
             spreadsheetId=self.spreadsheet_id,
             range=f"Content_Queue!J{row_num}:N{row_num}" if False else f"Content_Queue!J{row_num}:L{row_num}",
