@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      margin: 0;
+      padding: 48px;
+      color: #0f172a;
+      background: #ffffff;
+    }
+    .card {
+      border: 1px solid #e2e8f0;
+      border-radius: 16px;
+      padding: 36px;
+    }
+    .badge {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: #0f766e;
+      background: #ccfbf1;
+      padding: 6px 12px;
+      border-radius: 999px;
+      margin-bottom: 16px;
+    }
+    h1 {
+      margin: 0 0 12px;
+      font-size: 28px;
+      line-height: 1.2;
+    }
+    p {
+      margin: 0 0 18px;
+      font-size: 15px;
+      line-height: 1.6;
+      color: #334155;
+    }
+    .cta-box {
+      margin: 24px 0;
+      padding: 20px;
+      border-radius: 12px;
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      word-break: break-all;
+    }
+    .cta-label {
+      font-size: 12px;
+      font-weight: 700;
+      color: #475569;
+      margin-bottom: 6px;
+    }
+    a {
+      color: #0369a1;
+      font-weight: 600;
+      text-decoration: none;
+    }
+    ol {
+      margin: 12px 0 0;
+      padding-left: 20px;
+      color: #1e293b;
+      line-height: 1.7;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">Week {{WEEK_ID}} · Instant Access</div>
+    <h1>{{TITLE}}</h1>
+    <p>{{SUMMARY}}</p>
+    <div class="cta-box">
+      <div class="cta-label">STEP 1 — OPEN YOUR FORCE-COPY LINK</div>
+      <a href="{{COPY_URL}}">{{COPY_URL}}</a>
+    </div>
+    <ol>
+      <li>Click the link above while signed into your Google account.</li>
+      <li>Select <strong>Make a copy</strong> to save your own editable spreadsheet.</li>
+      <li>Never request edit access on the master template.</li>
+    </ol>
+  </div>
+</body>
+</html>
