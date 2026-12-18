@@ -1,0 +1,54 @@
+name: 04 Threads Distributor
+
+on:
+  schedule:
+    - cron: "30 14 * * *"   # 9:30 AM ET / 8:00 PM IST
+    - cron: "30 0 * * *"    # 7:30 PM ET / 6:00 AM IST
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run dry-run lease check without posting"
+        required: false
+        default: "true"
+
+permissions:
+  contents: read
+
+jobs:
+  distribute:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check kill-switch
+        if: ${{ vars.THREADS_PAUSED == 'true' && inputs.dry_run != 'true' }}
+        run: |
+          echo "THREADS_PAUSED=true; skipping live distribution."
+          exit 0
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Stage 4 distributor
+        env:
+          MASTER_SHEET_ID: ${{ secrets.MASTER_SHEET_ID }}
+          GCP_SERVICE_ACCOUNT_JSON: ${{ secrets.GCP_SERVICE_ACCOUNT_JSON }}
+          THREADS_PAUSED: ${{ vars.THREADS_PAUSED || 'true' }}
+          THREADS_USER_ID: ${{ secrets.THREADS_USER_ID }}
+          THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+        run: |
+          python - <<'EOF'
+          from agents.sales_agent import SalesAgent
+          from mcp_servers.sheets_mcp import SheetsClient
+
+          sheets = SheetsClient()
+          sheets.ensure_headers()
+          agent = SalesAgent(sheets=sheets)
+          summary = agent.run_distribution_batch(limit=1)
+          print("Stage 4 summary:", summary)
+          EOF
