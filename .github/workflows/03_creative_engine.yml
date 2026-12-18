@@ -1,0 +1,61 @@
+name: 03 Creative & Visual Engine
+
+on:
+  schedule:
+    - cron: "0 14 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  creative:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          python -m playwright install --with-deps chromium
+
+      - name: Run Stage 3 creative engine
+        env:
+          MASTER_SHEET_ID: ${{ secrets.MASTER_SHEET_ID }}
+          DRAFTS_FOLDER_ID: ${{ secrets.DRAFTS_FOLDER_ID }}
+          ASSETS_FOLDER_ID: ${{ secrets.ASSETS_FOLDER_ID }}
+          GCP_SERVICE_ACCOUNT_JSON: ${{ secrets.GCP_SERVICE_ACCOUNT_JSON }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          python - <<'EOF'
+          from agents.creative_agent import CreativeAgent
+          from mcp_servers.sheets_mcp import SheetsClient
+
+          sheets = SheetsClient()
+          sheets.ensure_headers()
+          pending = sheets.get_live_products_pending_assets()
+          if not pending:
+              print("No Live products with Assets=Pending.")
+              raise SystemExit(0)
+
+          creative = CreativeAgent()
+          for prod in pending:
+              pack = creative.build_thread_pack(prod, count=2)
+              for item in pack:
+                  sheets.queue_thread(item)
+
+              row_num = int(prod["_row"])
+              sheets._values().update(
+                  spreadsheetId=sheets.spreadsheet_id,
+                  range=f"Product_Pipeline!J{row_num}",
+                  valueInputOption="USER_ENTERED",
+                  body={"values": [["Ready"]]},
+              ).execute()
+              print("Queued threads for:", prod["Product_ID"])
+          EOF
