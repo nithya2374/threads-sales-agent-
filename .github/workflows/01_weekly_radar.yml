@@ -1,0 +1,71 @@
+name: 01 Weekly Radar & Sheet Builder
+
+on:
+  schedule:
+    - cron: "0 12 * * 0"   # Sunday 12:00 UTC (5:30 PM IST)
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  radar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          python -m playwright install --with-deps chromium
+
+      - name: Run Stage 1 radar & draft builder
+        env:
+          MASTER_SHEET_ID: ${{ secrets.MASTER_SHEET_ID }}
+          DRAFTS_FOLDER_ID: ${{ secrets.DRAFTS_FOLDER_ID }}
+          ASSETS_FOLDER_ID: ${{ secrets.ASSETS_FOLDER_ID }}
+          GCP_SERVICE_ACCOUNT_JSON: ${{ secrets.GCP_SERVICE_ACCOUNT_JSON }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
+          ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+        run: |
+          python - <<'EOF'
+          import os, httpx
+          from agents.validator_agent import validate_and_build_blueprint
+          from agents.sheet_builder import SheetBuilder
+          from mcp_servers.radar_mcp import (
+              get_google_autocomplete,
+              get_trends_momentum,
+              search_threads_painpoints,
+          )
+          from mcp_servers.sheets_mcp import SheetsClient
+
+          seeds = ["google sheets budget tracker", "freelance invoice spreadsheet", "small business inventory sheet"]
+          signals = {
+              "autocomplete": [get_google_autocomplete(q) for q in seeds],
+              "trends": [get_trends_momentum(q) for q in seeds],
+              "threads": [search_threads_painpoints(q) for q in seeds],
+          }
+
+          blueprint = validate_and_build_blueprint(signals)
+          builder = SheetBuilder()
+          row = builder.create_draft_sheet(blueprint)
+
+          sheets = SheetsClient()
+          sheets.ensure_headers()
+          sheets.append_pipeline_row(row)
+
+          alert_url = os.environ.get("ALERT_WEBHOOK_URL", "").strip()
+          if alert_url:
+              try:
+                  httpx.post(alert_url, json={"text": f"Draft ready: {row['Title']} ({row['Drive_Sheet_URL']})"}, timeout=15)
+              except Exception:
+                  pass
+          print("Stage 1 complete:", row["Product_ID"])
+          EOF
