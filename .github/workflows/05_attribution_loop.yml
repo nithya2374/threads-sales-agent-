@@ -1,0 +1,40 @@
+name: 05 Attribution & Hook Cloning Loop
+
+on:
+  schedule:
+    - cron: "0 */12 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  attribute:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Stage 5 attribution evaluation
+        env:
+          MASTER_SHEET_ID: ${{ secrets.MASTER_SHEET_ID }}
+          GCP_SERVICE_ACCOUNT_JSON: ${{ secrets.GCP_SERVICE_ACCOUNT_JSON }}
+          THREADS_USER_ID: ${{ secrets.THREADS_USER_ID }}
+          THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
+        run: |
+          python - <<'EOF'
+          from agents.sales_agent import SalesAgent
+          from mcp_servers.sheets_mcp import SheetsClient
+
+          sheets = SheetsClient()
+          sheets.ensure_headers()
+          agent = SalesAgent(sheets=sheets)
+          winners = agent.evaluate_attribution_and_winners()
+          print("Clone candidates (attributed_count >= 1):", winners)
+          EOF
