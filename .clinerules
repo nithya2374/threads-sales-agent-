@@ -1,0 +1,7 @@
+- Always use exact locked column names from PROJECT_STATE.md for Product_Pipeline, Content_Queue, Sales_Log, and Dead_Letter_Log.
+- Sanitize every cell before Google Sheets writes (_sanitize_cell) to block formula injection (+, -, =, @).
+- Never include URLs, domains, or shorteners in Parts 1, 2, or 3 of a Threads post.
+- Put exactly one UTM-tagged Payhip URL in Reply_4_CTA with utm_source=threads_agent, utm_medium=organic_thread, utm_campaign=<week_id>, and utm_content=<hook_id>.
+- Use atomic leasing in Content_Queue (Queued -> Publishing -> Posted/Failed) so retries never double-post.
+- Enforce Order_ID idempotency in Sales_Log; exclude refunds from Attributed_Thread_Sale hook cloning.
+- Respect THREADS_PAUSED=true and halt workflows on 429 or auth errors without tight retry loops.
