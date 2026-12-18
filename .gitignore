@@ -1,0 +1,8 @@
+.env
+service_account.json
+*.pem
+output/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
