@@ -31,7 +31,7 @@ class LLMClient:
         if self.groq_key:
             try:
                 return self._call_openai_compat(
-                    url="https://api.groq.com/openai/v1/chat/completions",
+                    url="https://groq.com",
                     api_key=self.groq_key,
                     model=os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile"),
                     prompt=prompt,
@@ -44,7 +44,7 @@ class LLMClient:
         if self.openrouter_key:
             try:
                 return self._call_openai_compat(
-                    url="https://openrouter.ai/api/v1/chat/completions",
+                    url="https://openrouter.ai",
                     api_key=self.openrouter_key,
                     model=os.environ.get("OPENROUTER_MODEL", "google/gemini-2.0-flash-001"),
                     prompt=prompt,
@@ -75,40 +75,62 @@ class LLMClient:
             raise LLMClientError("Expected top-level JSON object.")
         return data
 
+    def _discover_gemini_models(self, client: httpx.Client) -> list[str]:
+        """Queries Google API for the exact generateContent models enabled on this API key."""
+        discovered: list[str] = []
+        try:
+            resp = client.get(
+                "https://generativelanguage.googleapis.com/v1beta/models",
+                params={"key": self.gemini_key},
+            )
+            resp.raise_for_status()
+            for m in resp.json().get("models", []):
+                methods = m.get("supportedGenerationMethods", [])
+                name = m.get("name", "").replace("models/", "")
+                if "generateContent" in methods and "flash" in name.lower():
+                    discovered.append(name)
+        except Exception:
+            pass
+        return discovered
+
     def _call_gemini(self, prompt: str, system_instruction: str, temperature: float) -> str:
         configured = os.environ.get("GEMINI_MODEL", "").strip()
         models = [configured] if configured else []
-        for fallback in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"):
+        for fallback in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-flash-latest", "gemini-2.0-flash"):
             if fallback not in models:
                 models.append(fallback)
 
         last_exc: Exception | None = None
-        for model in models:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-            payload: dict[str, Any] = {
-                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                "generationConfig": {"temperature": temperature},
-            }
-            if system_instruction:
-                payload["systemInstruction"] = {"parts": [{"text": system_instruction}]}
+        with httpx.Client(timeout=self.timeout_s) as client:
+            for extra in self._discover_gemini_models(client):
+                if extra not in models:
+                    models.append(extra)
 
-            try:
-                with httpx.Client(timeout=self.timeout_s) as client:
+            for model in models:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+                payload: dict[str, Any] = {
+                    "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                    "generationConfig": {"temperature": temperature},
+                }
+                if system_instruction:
+                    payload["systemInstruction"] = {"parts": [{"text": system_instruction}]}
+
+                try:
                     resp = client.post(url, params={"key": self.gemini_key}, json=payload)
                     resp.raise_for_status()
                     data = resp.json()
-            except httpx.HTTPStatusError as exc:
-                last_exc = exc
-                if exc.response.status_code == 404:
-                    continue
-                raise
+                except httpx.HTTPStatusError as exc:
+                    last_exc = exc
+                    if exc.response.status_code in (404, 429):
+                        continue
+                    raise
 
-            candidates = data.get("candidates") or []
-            parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
-            text = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
-            if text:
-                return text
-            last_exc = RuntimeError(f"Empty Gemini response from {model}.")
+                candidates = data.get("candidates") or []
+                parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
+                text = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
+                if text:
+                    return text
+                last_exc = RuntimeError(f"Empty Gemini response from {model}.")
 
         raise last_exc or RuntimeError("Gemini request failed.")
 
