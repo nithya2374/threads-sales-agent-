@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from typing import Any
 
 import httpx
@@ -13,7 +14,7 @@ class LLMClientError(RuntimeError):
 
 
 class LLMClient:
-    def __init__(self, timeout_s: float = 45.0) -> None:
+    def __init__(self, timeout_s: float = 60.0) -> None:
         self.timeout_s = timeout_s
         self.gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
         self.groq_key = os.environ.get("GROQ_API_KEY", "").strip()
@@ -76,7 +77,6 @@ class LLMClient:
         return data
 
     def _discover_gemini_models(self, client: httpx.Client) -> list[str]:
-        """Queries Google API for the exact generateContent models enabled on this API key."""
         discovered: list[str] = []
         try:
             resp = client.get(
@@ -115,15 +115,28 @@ class LLMClient:
                 if system_instruction:
                     payload["systemInstruction"] = {"parts": [{"text": system_instruction}]}
 
-                try:
-                    resp = client.post(url, params={"key": self.gemini_key}, json=payload)
-                    resp.raise_for_status()
-                    data = resp.json()
-                except httpx.HTTPStatusError as exc:
-                    last_exc = exc
-                    if exc.response.status_code in (404, 429):
-                        continue
-                    raise
+                for attempt in range(3):
+                    try:
+                        resp = client.post(url, params={"key": self.gemini_key}, json=payload)
+                        resp.raise_for_status()
+                        data = resp.json()
+                        break
+                    except httpx.HTTPStatusError as exc:
+                        last_exc = exc
+                        status = exc.response.status_code
+                        if status == 404:
+                            data = None
+                            break
+                        if status in (429, 500, 502, 503, 504):
+                            time.sleep(2 ** (attempt + 1))
+                            data = None
+                            continue
+                        raise
+                else:
+                    continue
+
+                if not data:
+                    continue
 
                 candidates = data.get("candidates") or []
                 parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
