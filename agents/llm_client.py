@@ -14,7 +14,7 @@ class LLMClientError(RuntimeError):
 
 
 class LLMClient:
-    def __init__(self, timeout_s: float = 60.0) -> None:
+    def __init__(self, timeout_s: float = 180.0) -> None:
         self.timeout_s = timeout_s
         self.gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
         self.groq_key = os.environ.get("GROQ_API_KEY", "").strip()
@@ -80,7 +80,7 @@ class LLMClient:
         discovered: list[str] = []
         try:
             resp = client.get(
-                "https://generativelanguage.googleapis.com/v1beta/models",
+                "https://googleapis.com",
                 params={"key": self.gemini_key},
             )
             resp.raise_for_status()
@@ -96,18 +96,19 @@ class LLMClient:
     def _call_gemini(self, prompt: str, system_instruction: str, temperature: float) -> str:
         configured = os.environ.get("GEMINI_MODEL", "").strip()
         models = [configured] if configured else []
-        for fallback in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-flash-latest", "gemini-2.0-flash"):
+        for fallback in ("gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-flash-latest"):
             if fallback not in models:
                 models.append(fallback)
 
         last_exc: Exception | None = None
-        with httpx.Client(timeout=self.timeout_s) as client:
+        timeout_cfg = httpx.Timeout(connect=15.0, read=self.timeout_s, write=30.0, pool=15.0)
+        with httpx.Client(timeout=timeout_cfg) as client:
             for extra in self._discover_gemini_models(client):
                 if extra not in models:
                     models.append(extra)
 
             for model in models:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+                url = f"https://googleapis.com{model}:generateContent"
                 payload: dict[str, Any] = {
                     "contents": [{"role": "user", "parts": [{"text": prompt}]}],
                     "generationConfig": {"temperature": temperature},
@@ -115,25 +116,26 @@ class LLMClient:
                 if system_instruction:
                     payload["systemInstruction"] = {"parts": [{"text": system_instruction}]}
 
-                for attempt in range(3):
+                data = None
+                for attempt in range(2):
                     try:
                         resp = client.post(url, params={"key": self.gemini_key}, json=payload)
                         resp.raise_for_status()
                         data = resp.json()
                         break
+                    except httpx.TimeoutException as exc:
+                        last_exc = exc
+                        time.sleep(2)
+                        continue
                     except httpx.HTTPStatusError as exc:
                         last_exc = exc
                         status = exc.response.status_code
                         if status == 404:
-                            data = None
                             break
                         if status in (429, 500, 502, 503, 504):
                             time.sleep(2 ** (attempt + 1))
-                            data = None
                             continue
                         raise
-                else:
-                    continue
 
                 if not data:
                     continue
