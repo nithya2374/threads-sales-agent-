@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from typing import Any
 
 import httpx
@@ -13,7 +14,7 @@ class LLMClientError(RuntimeError):
 
 
 class LLMClient:
-    def __init__(self, timeout_s: float = 45.0) -> None:
+    def __init__(self, timeout_s: float = 180.0) -> None:
         self.timeout_s = timeout_s
         self.gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
         self.groq_key = os.environ.get("GROQ_API_KEY", "").strip()
@@ -80,7 +81,7 @@ class LLMClient:
         configured = os.environ.get("GEMINI_MODEL", "").strip()
         candidates_cfg = [configured] if configured else []
         models: list[str] = []
-        for raw_model in [*candidates_cfg, "gemini-2.5-flash", "gemini-2.0-flash"]:
+        for raw_model in [*candidates_cfg, "gemini-2.5-flash", "gemini-2.5-flash-lite"]:
             cleaned = raw_model.strip()
             if cleaned.startswith("models/"):
                 cleaned = cleaned[len("models/") :]
@@ -98,16 +99,22 @@ class LLMClient:
             if system_instruction:
                 payload["systemInstruction"] = {"parts": [{"text": system_instruction}]}
 
-            try:
-                with httpx.Client(timeout=self.timeout_s) as client:
-                    resp = client.post(url, params={"key": self.gemini_key}, json=payload)
-                    resp.raise_for_status()
-                    data = resp.json()
-            except httpx.HTTPStatusError as exc:
-                last_exc = exc
-                if exc.response.status_code in (404, 429):
-                    continue
-                raise
+            data = None
+            for attempt in range(3):
+                try:
+                    with httpx.Client(timeout=self.timeout_s) as client:
+                        resp = client.post(url, params={"key": self.gemini_key}, json=payload)
+                        resp.raise_for_status()
+                        data = resp.json()
+                    break
+                except (httpx.TimeoutException, httpx.HTTPStatusError) as exc:
+                    last_exc = exc
+                    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code not in (429, 500, 502, 503, 504):
+                        break
+                    time.sleep(3 * (attempt + 1))
+
+            if not data:
+                continue
 
             candidates = data.get("candidates") or []
             parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
