@@ -81,7 +81,7 @@ class LLMClient:
         try:
             resp = client.get(
                 "https://googleapis.com",
-                params={"key": self.gemini_key},
+                 params={"key": self.gemini_key},
             )
             resp.raise_for_status()
             for m in resp.json().get("models", []):
@@ -108,7 +108,7 @@ class LLMClient:
                     models.append(extra)
 
             for model in models:
-                url = f"https://googleapis.com{model}:generateContent"
+                url = "https://googleapis.com" + model + ":generateContent"
                 payload: dict[str, Any] = {
                     "contents": [{"role": "user", "parts": [{"text": prompt}]}],
                     "generationConfig": {"temperature": temperature},
