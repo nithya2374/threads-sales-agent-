@@ -31,24 +31,18 @@ class LLMClient:
 
         if self.groq_key:
             try:
-                return self._call_openai_compat(
-                    url="https://api.groq.com/openai/v1/chat/completions",
-                    api_key=self.groq_key,
-                    model=os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile").strip() or "llama-3.3-70b-versatile",
-                    prompt=prompt,
-                    system_instruction=system_instruction,
-                    temperature=temperature,
-                )
+                return self._call_groq(prompt, system_instruction, temperature)
             except Exception as exc:
                 errors.append(f"groq: {exc}")
 
         if self.openrouter_key:
             try:
+                base_or = "https://openrouter.ai"
                 return self._call_openai_compat(
-                    url="https://openrouter.ai/api/v1/chat/completions",
+                    url=f"{base_or}/chat/completions",
                     api_key=self.openrouter_key,
-                    model=os.environ.get("OPENROUTER_MODEL", "google/gemini-2.0-flash-001").strip()
-                    or "google/gemini-2.0-flash-001",
+                    model=os.environ.get("OPENROUTER_MODEL", "google/gemini-2.5-flash").strip()
+                    or "google/gemini-2.5-flash",
                     prompt=prompt,
                     system_instruction=system_instruction,
                     temperature=temperature,
@@ -78,20 +72,29 @@ class LLMClient:
         return data
 
     def _call_gemini(self, prompt: str, system_instruction: str, temperature: float) -> str:
+        base_gem = "https://generativelanguage.googleapis.com"
         configured = os.environ.get("GEMINI_MODEL", "").strip()
-        candidates_cfg = [configured] if configured else []
-        models: list[str] = []
-        for raw_model in [*candidates_cfg, "gemini-2.5-flash", "gemini-2.5-flash-lite"]:
-            cleaned = raw_model.strip()
-            if cleaned.startswith("models/"):
-                cleaned = cleaned[len("models/") :]
-            cleaned = cleaned.split(":", 1)[0].strip()
-            if cleaned and cleaned not in models:
-                models.append(cleaned)
+        models: list[str] = [configured] if configured else []
+
+        try:
+            with httpx.Client(timeout=20.0) as client:
+                r = client.get(f"{base_gem}/v1beta/models", params={"key": self.gemini_key})
+                r.raise_for_status()
+                for m in r.json().get("models", []):
+                    if "generateContent" in m.get("supportedGenerationMethods", []):
+                        name = m.get("name", "").replace("models/", "")
+                        if "flash" in name.lower() and name not in models:
+                            models.append(name)
+        except Exception:
+            pass
+
+        for fallback in ("gemini-2.5-flash", "gemini-flash-latest"):
+            if fallback not in models:
+                models.append(fallback)
 
         last_exc: Exception | None = None
         for model in models:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            url = f"{base_gem}/v1beta/models/{model}:generateContent"
             payload: dict[str, Any] = {
                 "contents": [{"role": "user", "parts": [{"text": prompt}]}],
                 "generationConfig": {"temperature": temperature},
@@ -124,6 +127,42 @@ class LLMClient:
             last_exc = RuntimeError(f"Empty Gemini response from {model}.")
 
         raise last_exc or RuntimeError("Gemini request failed.")
+
+    def _call_groq(self, prompt: str, system_instruction: str, temperature: float) -> str:
+        base_groq = "https://api.groq.com/openai/v1"
+        configured = os.environ.get("GROQ_MODEL", "").strip()
+        models: list[str] = [configured] if configured else []
+
+        try:
+            with httpx.Client(timeout=20.0) as client:
+                r = client.get(f"{base_groq}/models", headers={"Authorization": f"Bearer {self.groq_key}"})
+                r.raise_for_status()
+                for m in r.json().get("data", []):
+                    mid = m.get("id", "")
+                    if mid and "whisper" not in mid and "guard" not in mid and mid not in models:
+                        models.append(mid)
+        except Exception:
+            pass
+
+        for fallback in ("llama-3.3-70b-versatile", "llama-3.1-8b-instant"):
+            if fallback not in models:
+                models.append(fallback)
+
+        last_exc: Exception | None = None
+        for model in models:
+            try:
+                return self._call_openai_compat(
+                    url=f"{base_groq}/chat/completions",
+                    api_key=self.groq_key,
+                    model=model,
+                    prompt=prompt,
+                    system_instruction=system_instruction,
+                    temperature=temperature,
+                )
+            except Exception as exc:
+                last_exc = exc
+                continue
+        raise last_exc or RuntimeError("Groq request failed.")
 
     def _call_openai_compat(
         self,
