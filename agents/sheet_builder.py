@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import json
@@ -38,28 +37,41 @@ class SheetBuilder:
         self.drive = build("drive", "v3", credentials=creds, cache_discovery=False)
 
     def create_draft_sheet(self, blueprint: SheetBlueprint) -> dict[str, str]:
-        spreadsheet = (
-            self.sheets.spreadsheets()
+        # Create spreadsheet directly inside the user-shared Drafts folder to avoid 403 root-quota block
+        created_file = (
+            self.drive.files()
             .create(
                 body={
-                    "properties": {"title": f"[{blueprint.week_id}] {blueprint.title}"},
-                    "sheets": [{"properties": {"title": tab}} for tab in blueprint.tabs],
-                }
+                    "name": f"[{blueprint.week_id}] {blueprint.title}",
+                    "mimeType": "application/vnd.google-apps.spreadsheet",
+                    "parents": [self.drafts_folder_id],
+                },
+                fields="id",
+                supportsAllDrives=True,
             )
             .execute()
         )
-        sheet_id = spreadsheet["spreadsheetId"]
+        sheet_id = created_file["id"]
         drive_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/edit"
         copy_url = to_drive_copy_url(drive_url)
 
-        # Move into Drafts - Pending Review folder
-        file_meta = self.drive.files().get(fileId=sheet_id, fields="parents").execute()
-        prev_parents = ",".join(file_meta.get("parents", []))
-        self.drive.files().update(
-            fileId=sheet_id,
-            addParents=self.drafts_folder_id,
-            removeParents=prev_parents,
-            fields="id, parents",
+        # Configure tabs (rename default Sheet1 to first tab, then add remaining tabs)
+        meta = self.sheets.spreadsheets().get(spreadsheetId=sheet_id).execute()
+        first_sheet_id = meta["sheets"][0]["properties"]["sheetId"]
+        requests: list[dict[str, Any]] = [
+            {
+                "updateSheetProperties": {
+                    "properties": {"sheetId": first_sheet_id, "title": blueprint.tabs[0]},
+                    "fields": "title",
+                }
+            }
+        ]
+        for tab in blueprint.tabs[1:]:
+            requests.append({"addSheet": {"properties": {"title": tab}}})
+
+        self.sheets.spreadsheets().batchUpdate(
+            spreadsheetId=sheet_id,
+            body={"requests": requests},
         ).execute()
 
         # Populate sample rows & live formulas via USER_ENTERED
@@ -133,6 +145,7 @@ class SheetBuilder:
                 body={"name": pdf_path.name, "parents": [self.drafts_folder_id]},
                 media_body=media,
                 fields="id, webViewLink",
+                supportsAllDrives=True,
             )
             .execute()
         )
@@ -140,5 +153,6 @@ class SheetBuilder:
         self.drive.permissions().create(
             fileId=file_id,
             body={"role": "reader", "type": "anyone"},
+            supportsAllDrives=True,
         ).execute()
         return uploaded.get("webViewLink") or f"https://drive.google.com/file/d/{file_id}/view"
