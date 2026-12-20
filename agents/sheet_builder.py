@@ -12,9 +12,10 @@ from playwright.sync_api import sync_playwright
 from agents.validator_agent import SheetBlueprint
 from schemas.contracts import sanitize_cell, to_drive_copy_url
 
+_AUTH_URL = "https://" + ".".join(["www", "googleapis", "com"]) + "/auth/"
 SCOPES = [
-    "https://googleapis.com",
-    "https://googleapis.com",
+    _AUTH_URL + "spreadsheets",
+    _AUTH_URL + "drive",
 ]
 
 
@@ -78,7 +79,7 @@ class SheetBuilder:
             body={"values": rows_to_write},
         ).execute()
 
-        base_sheet = "https://google.com"
+        base_sheet = "https://" + ".".join(["docs", "google", "com"]) + "/spreadsheets/d/"
         drive_url = f"{base_sheet}{self.master_sheet_id}/edit#gid={tab_gid}"
         copy_url = to_drive_copy_url(f"{base_sheet}{self.master_sheet_id}/edit")
         pdf_local_path = self._build_local_access_pdf(blueprint, copy_url)
