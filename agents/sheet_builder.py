@@ -7,15 +7,14 @@ from typing import Any
 
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
-from googleapiclient.http import MediaFileUpload
 from playwright.sync_api import sync_playwright
 
 from agents.validator_agent import SheetBlueprint
 from schemas.contracts import sanitize_cell, to_drive_copy_url
 
 SCOPES = [
-    "https://www.googleapis.com/auth/spreadsheets",
-    "https://www.googleapis.com/auth/drive",
+    "https://googleapis.com",
+    "https://googleapis.com",
 ]
 
 
@@ -29,75 +28,61 @@ def _load_credentials() -> service_account.Credentials:
 
 class SheetBuilder:
     def __init__(self, drafts_folder_id: str | None = None, output_dir: str = "output") -> None:
-        self.drafts_folder_id = drafts_folder_id or os.environ["DRAFTS_FOLDER_ID"]
+        self.master_sheet_id = os.environ["MASTER_SHEET_ID"].strip()
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         creds = _load_credentials()
         self.sheets = build("sheets", "v4", credentials=creds, cache_discovery=False)
-        self.drive = build("drive", "v3", credentials=creds, cache_discovery=False)
 
     def create_draft_sheet(self, blueprint: SheetBlueprint) -> dict[str, str]:
-        # Create spreadsheet directly inside the user-shared Drafts folder to avoid 403 root-quota block
-        created_file = (
-            self.drive.files()
-            .create(
-                body={
-                    "name": f"[{blueprint.week_id}] {blueprint.title}",
-                    "mimeType": "application/vnd.google-apps.spreadsheet",
-                    "parents": [self.drafts_folder_id],
-                },
-                fields="id",
-                supportsAllDrives=True,
+        tab_title = f"Draft_{blueprint.week_id}"[:95]
+        meta = self.sheets.spreadsheets().get(spreadsheetId=self.master_sheet_id).execute()
+        existing_titles = {s["properties"]["title"]: s["properties"]["sheetId"] for s in meta.get("sheets", [])}
+
+        if tab_title not in existing_titles:
+            res = (
+                self.sheets.spreadsheets()
+                .batchUpdate(
+                    spreadsheetId=self.master_sheet_id,
+                    body={"requests": [{"addSheet": {"properties": {"title": tab_title}}}]},
+                )
+                .execute()
             )
-            .execute()
-        )
-        sheet_id = created_file["id"]
-        drive_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/edit"
-        copy_url = to_drive_copy_url(drive_url)
+            tab_gid = res["replies"][0]["addSheet"]["properties"]["sheetId"]
+        else:
+            tab_gid = existing_titles[tab_title]
 
-        # Configure tabs (rename default Sheet1 to first tab, then add remaining tabs)
-        meta = self.sheets.spreadsheets().get(spreadsheetId=sheet_id).execute()
-        first_sheet_id = meta["sheets"][0]["properties"]["sheetId"]
-        requests: list[dict[str, Any]] = [
-            {
-                "updateSheetProperties": {
-                    "properties": {"sheetId": first_sheet_id, "title": blueprint.tabs[0]},
-                    "fields": "title",
-                }
-            }
+        rows_to_write: list[list[Any]] = [
+            ["PRODUCT BLUEPRINT", blueprint.title],
+            ["Product ID", blueprint.product_id],
+            ["Week ID", blueprint.week_id],
+            ["Target Price (USD)", f"${blueprint.price_usd}"],
+            ["Validation Score", f"{blueprint.score}/100"],
+            ["Buyer Summary", blueprint.buyer_summary],
+            ["Recommended Tabs", ", ".join(blueprint.tabs)],
+            [],
         ]
-        for tab in blueprint.tabs[1:]:
-            requests.append({"addSheet": {"properties": {"title": tab}}})
 
-        self.sheets.spreadsheets().batchUpdate(
-            spreadsheetId=sheet_id,
-            body={"requests": requests},
+        for sub_tab in blueprint.tabs:
+            rows_to_write.append([f"=== TAB: {sub_tab} ==="])
+            for r in blueprint.sample_rows.get(sub_tab, []):
+                rows_to_write.append([sanitize_cell(c) for c in r])
+            for formula in blueprint.formulas.get(sub_tab, []):
+                rows_to_write.append(["Formula:", formula])
+            rows_to_write.append([])
+
+        self.sheets.spreadsheets().values().update(
+            spreadsheetId=self.master_sheet_id,
+            range=f"{tab_title}!A1",
+            valueInputOption="USER_ENTERED",
+            body={"values": rows_to_write},
         ).execute()
 
-        # Populate sample rows & live formulas via USER_ENTERED
-        for tab in blueprint.tabs:
-            rows = blueprint.sample_rows.get(tab, [])
-            if rows:
-                safe_rows = [[sanitize_cell(cell) for cell in r] for r in rows]
-                self.sheets.spreadsheets().values().update(
-                    spreadsheetId=sheet_id,
-                    range=f"{tab}!A1",
-                    valueInputOption="USER_ENTERED",
-                    body={"values": safe_rows},
-                ).execute()
+        base_sheet = "https://google.com"
+        drive_url = f"{base_sheet}{self.master_sheet_id}/edit#gid={tab_gid}"
+        copy_url = to_drive_copy_url(f"{base_sheet}{self.master_sheet_id}/edit")
+        pdf_local_path = self._build_local_access_pdf(blueprint, copy_url)
 
-            formulas = blueprint.formulas.get(tab, [])
-            if formulas:
-                start_row = len(rows) + 2
-                formula_rows = [[f] for f in formulas]
-                self.sheets.spreadsheets().values().update(
-                    spreadsheetId=sheet_id,
-                    range=f"{tab}!A{start_row}",
-                    valueInputOption="USER_ENTERED",
-                    body={"values": formula_rows},
-                ).execute()
-
-        access_pdf_url = self._build_and_upload_access_pdf(blueprint, copy_url)
         return {
             "Product_ID": blueprint.product_id,
             "Week_ID": blueprint.week_id,
@@ -105,13 +90,13 @@ class SheetBuilder:
             "Score": str(blueprint.score),
             "Drive_Sheet_URL": drive_url,
             "Copy_URL": copy_url,
-            "Access_PDF_URL": access_pdf_url,
+            "Access_PDF_URL": pdf_local_path,
             "Payhip_URL": "",
             "Status": "Draft Review",
             "Assets": "Pending",
         }
 
-    def _build_and_upload_access_pdf(self, blueprint: SheetBlueprint, copy_url: str) -> str:
+    def _build_local_access_pdf(self, blueprint: SheetBlueprint, copy_url: str) -> str:
         template_path = Path("templates/access_pdf_template.html")
         if template_path.exists():
             html = template_path.read_text(encoding="utf-8")
@@ -138,21 +123,4 @@ class SheetBuilder:
             page.pdf(path=str(pdf_path), format="A4", print_background=True)
             browser.close()
 
-        media = MediaFileUpload(str(pdf_path), mimetype="application/pdf", resumable=False)
-        uploaded = (
-            self.drive.files()
-            .create(
-                body={"name": pdf_path.name, "parents": [self.drafts_folder_id]},
-                media_body=media,
-                fields="id, webViewLink",
-                supportsAllDrives=True,
-            )
-            .execute()
-        )
-        file_id = uploaded["id"]
-        self.drive.permissions().create(
-            fileId=file_id,
-            body={"role": "reader", "type": "anyone"},
-            supportsAllDrives=True,
-        ).execute()
-        return uploaded.get("webViewLink") or f"https://drive.google.com/file/d/{file_id}/view"
+        return str(pdf_path)
